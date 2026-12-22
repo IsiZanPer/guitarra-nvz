@@ -537,6 +537,13 @@
     text-align: center;
   }
   .bpm-cancion input.mal { border-color: #e05252; }
+  /* v3.0: botón para buscar el BPM en internet cuando la canción no lo tiene */
+  .bpm-wrap { display: inline-flex; align-items: center; gap: 6px; }
+  .bpm-buscar {
+    padding: 1px 7px; border: 1px solid var(--acento); border-radius: 999px;
+    background: var(--btn-fondo); color: var(--acento); font-size: 13px; cursor: pointer;
+  }
+  .bpm-buscar:hover { background: var(--btn-fondo-hover); }
   /* v2.70: la tarjeta de una ficha Guitar Pro */
   #letra .ficha-gp {
     margin: 26px auto 0;
@@ -2603,7 +2610,7 @@ try {
    entran por "Nueva canción" o "Importar".
    ============================================================ */
 /* Versión del programa: se sube con cada ronda de cambios nuevas */
-const VERSION = '2.93';
+const VERSION = '3.0';
 
 /* Ya NO hay canciones de ejemplo incorporadas (se quitaron en v2.2
    a petición del usuario). El array queda vacío: TODAS() es
@@ -3082,14 +3089,93 @@ function bpmDeCancion() {
 
 function pastillaBpm() {
   const n = bpmDeCancion();
+  const wrap = document.createElement('div');
+  wrap.className = 'bpm-wrap';
   const chip = document.createElement('div');
   chip.className = 'bpm-cancion' + (n ? ' puesto' : '');
   chip.textContent = '♩ = ' + (n || '—');
   chip.title = n
     ? 'Tempo de esta canción: ' + n + ' BPM · clic para cambiarlo · si REAPER está abierto, también pone su tempo'
-    : 'Pon el tempo (BPM) de esta canción · clic para escribirlo';
+    : 'Pon el tempo (BPM) de esta canción · clic para escribirlo (o usa 🔎 para buscarlo en internet)';
   chip.onclick = () => editarBpmCabeza(chip);
-  return chip;
+  wrap.appendChild(chip);
+  /* v3.0: solo se ofrece la búsqueda si la canción NO tiene BPM */
+  if (!n) {
+    const buscar = document.createElement('button');
+    buscar.type = 'button';
+    buscar.className = 'bpm-buscar';
+    buscar.textContent = '🔎';
+    buscar.title = 'Buscar el BPM en internet por título y artista (solo si no tiene)';
+    buscar.onclick = (ev) => { ev.stopPropagation(); buscarBpmInternet(); };
+    wrap.appendChild(buscar);
+  }
+  return wrap;
+}
+
+/* v3.0: buscar el BPM en internet SOLO si la canción no tiene uno.
+   Usa el mismo lector público r.jina.ai que el buscador de letras, así
+   funciona también desde file:// y desde GitHub Pages (sin servidor). */
+function bpmSlug(t) {
+  return String(t || '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+async function buscarBpmInternet() {
+  if (bpmDeCancion()) return;          /* si ya lo tiene, NO se busca */
+  if (!cancionActual) return;
+  let titulo = cancionActual.titulo || '';
+  let artista = cancionActual.artista || '';
+  if (cancionActual.texto) {
+    if (!titulo) { const m = cancionActual.texto.match(/\{title:\s*([^}]+)\}/i); if (m) titulo = m[1].trim(); }
+    if (!artista) { const m = cancionActual.texto.match(/\{artist:\s*([^}]+)\}/i); if (m) artista = m[1].trim(); }
+  }
+  if (!titulo) { alert('Esta canción no tiene título para buscar el BPM.'); return; }
+
+  const chip = document.querySelector('.bpm-cancion');
+  const textoAntes = chip ? chip.textContent : '';
+  if (chip) { chip.classList.add('editando'); chip.textContent = '♩ = buscando…'; chip.title = 'Buscando el BPM en internet (puede tardar)…'; }
+
+  const consulta = [artista, titulo, 'BPM'].filter(Boolean).join(' ');
+  const urls = [
+    'https://r.jina.ai/https://duckduckgo.com/html/?q=' + encodeURIComponent(consulta),
+    'https://r.jina.ai/https://songbpm.com/@' + bpmSlug(artista) + '/' + bpmSlug(titulo)
+  ];
+  let encontrado = 0, fuente = '';
+  for (const url of urls) {
+    try {
+      const md = await fetch(url, { signal: AbortSignal.timeout(75000) })
+        .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
+      if (/Title:\s*404/i.test(md)) continue;   /* la página de error trae BPM de ejemplo */
+      const m = md.match(/tempo of[^*0-9]{0,14}\**\s*(\d{2,3})/i)
+             || md.match(/\b(\d{2,3})\s*\*{0,2}\s*BPM\b/i);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n >= 30 && n <= 240) {
+          encontrado = n;
+          fuente = url.indexOf('duckduckgo') >= 0 ? 'SongBPM vía DuckDuckGo' : 'SongBPM';
+          break;
+        }
+      }
+    } catch (e) { /* probamos la siguiente fuente */ }
+  }
+
+  if (encontrado) {
+    cancionActual.bpm = encontrado;
+    guardarAlmacen();
+    pintarCancion();
+    const chip2 = document.querySelector('.bpm-cancion');
+    if (chip2) chip2.title = 'BPM ' + encontrado + ' encontrado en internet (' + fuente + ') · clic para cambiarlo';
+    const inp = document.getElementById('editor-bpm');
+    if (inp && document.getElementById('editor-mascara').classList.contains('abierto')) inp.value = encontrado;
+  } else {
+    const chip2 = document.querySelector('.bpm-cancion');
+    if (chip2) {
+      chip2.classList.remove('editando');
+      chip2.textContent = textoAntes;
+      chip2.title = 'No encontré el BPM en internet · clic para escribirlo a mano';
+    }
+  }
 }
 
 function editarBpmCabeza(chip) {
@@ -3815,6 +3901,18 @@ function construirLinea(texto) {
    PARTE 5 · Acciones de la interfaz
    ============================================================ */
 let cancionActual = null, transporte = 0;
+
+/* v2.95: el tono (cejilla) se recuerda POR CANCIÓN, por id, como las
+   digitaciones elegidas. Así aguanta al cerrar/abrir y aunque reordenen
+   la biblioteca. Se guarda en la copia de seguridad con el resto. */
+const CLAVE_TONOS = 'guitarra-nvz-tonos';
+let tonosCanciones = {};
+try { tonosCanciones = JSON.parse(localStorage.getItem(CLAVE_TONOS) || '{}') || {}; }
+catch (e) { tonosCanciones = {}; }
+function guardarTonos() {
+  try { localStorage.setItem(CLAVE_TONOS, JSON.stringify(tonosCanciones)); }
+  catch (e) { /* sin almacén: el tono dura solo esta sesión */ }
+}
 
 /* ---------- Fuente de la LETRA (v2.14) ----------
    Catálogo de fuentes. (v2.41) Además de las que venían ya en
@@ -5261,12 +5359,26 @@ function actualizarChip() {
 }
 
 function transportar(n) {
-  transporte += n;
+  transporte = Math.max(-12, Math.min(12, transporte + n));
+  guardarTonoActual();
   actualizarChip();
   pintarCancion();
   pintarDiagramas();
 }
-function resetTransporte() { transporte = 0; actualizarChip(); pintarCancion(); pintarDiagramas(); }
+function resetTransporte() {
+  transporte = 0;
+  guardarTonoActual();
+  actualizarChip();
+  pintarCancion();
+  pintarDiagramas();
+}
+/* Guarda el tono de la canción abierta (0 = quitar el recuerdo) */
+function guardarTonoActual() {
+  if (!cancionActual || !cancionActual.id) return;
+  if (transporte === 0) delete tonosCanciones[cancionActual.id];
+  else tonosCanciones[cancionActual.id] = transporte;
+  guardarTonos();
+}
 
 function alternarTema() {
   document.body.classList.toggle('tema-claro');
@@ -5620,7 +5732,7 @@ async function componerCopia() {
     [
       CLAVE_VISTA, CLAVE_PARTES, CLAVE_FUENTES, CLAVE_ZOOM, CLAVE_ORDEN,
       ATAJOS_CLAVE, CLAVE_MIDI, 'guitarra-nvz-bias-elegidos', 'guitarra-nvz-presets',
-      CLAVE_DIAGRAMAS
+      CLAVE_DIAGRAMAS, CLAVE_CANCION_ACTUAL, CLAVE_TONOS
     ].forEach(clave => {
       try {
         const valor = localStorage.getItem(clave);
@@ -8926,13 +9038,18 @@ document.addEventListener('keydown', (ev) => {
        (la tecla asignada a cada cosa se cambia en el panel de
        atajos, que se abre con «ayuda» o el menú 🎛 Vista)
        ============================================================ */
+    /* v2.99: mientras suena la pista de acompañamiento NO cambiamos de
+       canción con el teclado. El pedal del looper a veces manda la tecla
+       ↓/↑ y eso paraba la pista y saltaba a la canción siguiente. Para
+       cambiar de canción, usa la lista (clic) o para la pista primero. */
+    const pistaSonando = !!(audioPista && audioPista.src && !audioPista.paused);
     if (coincideAtajo(ev, 'cancSig')) {
       ev.preventDefault();
-      canciónSiguiente(+1);
+      if (!pistaSonando) canciónSiguiente(+1);
     }
     else if (coincideAtajo(ev, 'cancAnt')) {
       ev.preventDefault();
-      canciónSiguiente(-1);
+      if (!pistaSonando) canciónSiguiente(-1);
     }
     else if (coincideAtajo(ev, 'panSig') && esApaisado()) {
       ev.preventDefault();
@@ -9081,6 +9198,9 @@ window.addEventListener('drop', (ev) => {
    ============================================================ */
 /* ---------- Pestañas: ¿qué muestra la biblioteca? ---------- */
 const CLAVE_PESTAÑA = 'guitarra-nvz-pestaña';
+/* v2.94: recordar la canción en la que te quedaste (por id, no por
+   índice: así aguanta aunque cambies el orden o borres canciones) */
+const CLAVE_CANCION_ACTUAL = 'guitarra-nvz-cancion-actual';
 let pestañaActual = 'canciones';
 
 function ponerPestaña(p) {
@@ -9378,7 +9498,13 @@ function seleccionarCancion(i) {
   ocultarReproductor();   /* v2.24: la pista de la canción ANTERIOR se para */
   cancionSel = i;
   cancionActual = TODAS()[i];
-  transporte = 0;
+  /* v2.94: guardar cuál estás viendo para volver a abrirla al arrancar */
+  try { if (cancionActual && cancionActual.id) localStorage.setItem(CLAVE_CANCION_ACTUAL, cancionActual.id); }
+  catch (e) { /* sin almacén: simplemente no se recuerda */ }
+  /* v2.95: recuperar el tono que tenía esta canción */
+  const tonoGuardado = cancionActual && cancionActual.id ? tonosCanciones[cancionActual.id] : 0;
+  transporte = (typeof tonoGuardado === 'number' && isFinite(tonoGuardado))
+    ? Math.max(-12, Math.min(12, tonoGuardado)) : 0;
   actualizarChip();
   /* v2.71: el visor de Guitar Pro no puede quedarse FLOTANDO encima
      enseñando la canción ANTERIOR cuando navegas (↑/↓, pedales, clic):
@@ -9476,7 +9602,17 @@ if (window.ResizeObserver) {
 }
 
 pintarBiblioteca();
-seleccionarCancion(0);
+/* v2.94: abrir la canción en la que te quedaste la última vez (por id).
+   Si la borraste o ya no está, abrimos la primera de siempre. */
+let arranqueSel = 0;
+try {
+  const idUltima = localStorage.getItem(CLAVE_CANCION_ACTUAL);
+  if (idUltima) {
+    const pos = TODAS().findIndex(c => c && c.id === idUltima);
+    if (pos >= 0) arranqueSel = pos;
+  }
+} catch (e) { /* nada */ }
+seleccionarCancion(arranqueSel);
 </script>
 </body>
 </html>
